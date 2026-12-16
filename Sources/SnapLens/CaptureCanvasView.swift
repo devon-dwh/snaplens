@@ -77,6 +77,7 @@ final class CaptureCanvasView: NSView {
     private let wechatGreen = NSColor(srgbRed: 0.027, green: 0.757, blue: 0.376, alpha: 1.0)
 
     override var isFlipped: Bool { true }
+    override var isOpaque: Bool { false }
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -84,7 +85,8 @@ final class CaptureCanvasView: NSView {
         snapshot: DisplayCaptureSnapshot,
         state: CaptureCanvasState,
         showMagnifier: Bool,
-        smartWindowDetection: Bool
+        smartWindowDetection: Bool,
+        initialGlobalMouseLocation: CGPoint? = nil
     ) {
         self.snapshot = snapshot
         self.state = state
@@ -92,6 +94,22 @@ final class CaptureCanvasView: NSView {
         self.smartWindowDetection = smartWindowDetection
         super.init(frame: CGRect(origin: .zero, size: snapshot.displaySizePoints))
         wantsLayer = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+
+        // Pre-populate hover point & hovered window before Frame 1 renders so there is zero
+        // all-dark -> bright-window flash when the overlay first appears.
+        if let globalPt = initialGlobalMouseLocation,
+           NSMouseInRect(globalPt, snapshot.screen.frame, false) {
+            let sf = snapshot.screen.frame
+            let localPt = CGPoint(
+                x: max(0, min(sf.width, globalPt.x - sf.minX)),
+                y: max(0, min(sf.height, sf.maxY - globalPt.y))
+            )
+            self.hoverPoint = localPt
+            if smartWindowDetection {
+                self.hoveredWindow = snapshot.windowRects.first { $0.rect.contains(localPt) }
+            }
+        }
     }
 
     required init?(coder: NSCoder) {
@@ -231,15 +249,8 @@ final class CaptureCanvasView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
 
-        // 1. Draw frozen Retina display image (un-flip only for CGContext.draw).
-        ctx.saveGState()
-        ctx.translateBy(x: 0, y: bounds.height)
-        ctx.scaleBy(x: 1, y: -1)
-        ctx.interpolationQuality = .high
-        ctx.draw(snapshot.image, in: bounds)
-        ctx.restoreGState()
-
-        // 2. Draw committed + draft annotations clipped inside the selection rectangle.
+        // Frozen Retina display image is rendered directly by the GPU CALayer backdrop underneath this view.
+        // 1. Draw committed + draft annotations clipped inside the selection rectangle.
         if let sel = state.selectionRect, sel.width >= 2, sel.height >= 2 {
             ctx.saveGState()
             ctx.clip(to: sel)

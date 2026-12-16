@@ -131,6 +131,11 @@ enum ScreenCaptureEngine {
             config.capturesAudio = false
             config.scalesToFit = false
             config.pixelFormat = kCVPixelFormatType_32BGRA
+            if let csName = screen.colorSpace?.cgColorSpace?.name {
+                config.colorSpaceName = csName
+            } else {
+                config.colorSpaceName = CGColorSpace.displayP3
+            }
 
             do {
                 let cgImage = try await SCScreenshotManager.captureImage(

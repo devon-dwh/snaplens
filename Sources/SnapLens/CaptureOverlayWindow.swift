@@ -13,9 +13,85 @@ enum CaptureWindowLevel {
 }
 
 /// Borderless full-screen capture overlay window that receives keyboard & mouse events reliably on any Space.
+/// Overrides `constrainFrameRect` so macOS never shifts the overlay below the menu bar or MacBook notch.
 final class CaptureOverlayPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
+}
+
+/// GPU-backed image view that renders the frozen Retina CGImage directly via CALayer.contents
+/// without any CPU bitmap redraw or implicit animations.
+@MainActor
+private final class FrozenImageView: NSView {
+    private let image: CGImage
+    private let scale: CGFloat
+
+    init(frame: NSRect, image: CGImage, scale: CGFloat) {
+        self.image = image
+        self.scale = scale
+        super.init(frame: frame)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .never
+        applyLayerContents()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var isOpaque: Bool { true }
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        applyLayerContents()
+    }
+
+    private func applyLayerContents() {
+        guard let layer else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.contents = image
+        layer.contentsGravity = .resize
+        layer.contentsScale = scale
+        layer.isOpaque = true
+        layer.actions = [
+            "bounds": NSNull(),
+            "position": NSNull(),
+            "contents": NSNull()
+        ]
+        CATransaction.commit()
+    }
+}
+
+/// Container stacking the GPU frozen display backdrop underneath the interactive `CaptureCanvasView`.
+@MainActor
+private final class FrozenDisplayContainerView: NSView {
+    init(frame: NSRect, snapshot: DisplayCaptureSnapshot, canvas: CaptureCanvasView) {
+        super.init(frame: frame)
+        wantsLayer = true
+
+        let backdrop = FrozenImageView(
+            frame: CGRect(origin: .zero, size: frame.size),
+            image: snapshot.image,
+            scale: snapshot.backingScaleFactor
+        )
+        backdrop.autoresizingMask = [.width, .height]
+        addSubview(backdrop)
+
+        canvas.frame = CGRect(origin: .zero, size: frame.size)
+        canvas.autoresizingMask = [.width, .height]
+        addSubview(canvas)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var isOpaque: Bool { true }
+    override var wantsUpdateLayer: Bool { true }
 }
 
 /// Borderless floating toolbar panel that accepts immediate clicks without stealing keyboard focus from the canvas.
@@ -43,6 +119,7 @@ final class CaptureSessionCoordinator: NSObject {
     private var displayEntries: [(panel: CaptureOverlayPanel, canvas: CaptureCanvasView, state: CaptureCanvasState)] = []
     private weak var activeCanvas: CaptureCanvasView?
     private weak var activeState: CaptureCanvasState?
+    private var previousFrontmostApp: NSRunningApplication?
     private var toolbarPanel: CaptureToolbarPanel?
     private var toolbarHostingView: FirstMouseHostingView<CaptureToolbarView>?
     private var toolbarStateCancellables: Set<AnyCancellable> = []
@@ -81,16 +158,28 @@ final class CaptureSessionCoordinator: NSObject {
         }
     }
 
-    func endSession() {
+    func endSession(restorePreviousApp: Bool = true) {
         aiPanelController.close()
         toolbarStateCancellables.removeAll()
         toolbarPanel?.orderOut(nil)
         toolbarPanel = nil
         toolbarHostingView = nil
 
+        let appToRestore = restorePreviousApp ? previousFrontmostApp : nil
+        previousFrontmostApp = nil
+
+        // Re-activate the previous app right as we dismiss the overlay so focus restores without a flash.
+        if let appToRestore, appToRestore.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            appToRestore.activate()
+        }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         for entry in displayEntries {
             entry.panel.orderOut(nil)
         }
+        CATransaction.commit()
+
         displayEntries.removeAll()
         activeCanvas = nil
         activeState = nil
@@ -102,10 +191,20 @@ final class CaptureSessionCoordinator: NSObject {
 
     private func presentOverlay(for snapshots: [DisplayCaptureSnapshot]) {
         isSessionActive = true
-        NSApp.activate(ignoringOtherApps: true)
+
+        // Remember the frontmost app BEFORE activating SnapLens so we never cause a focus flicker on entry or exit.
+        let frontApp = NSWorkspace.shared.frontmostApplication
+        if frontApp?.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            previousFrontmostApp = frontApp
+        } else {
+            previousFrontmostApp = nil
+        }
 
         let mouseLocation = NSEvent.mouseLocation
         var initialKeyPanel: CaptureOverlayPanel?
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
 
         for snapshot in snapshots {
             let state = CaptureCanvasState()
@@ -113,7 +212,13 @@ final class CaptureSessionCoordinator: NSObject {
                 snapshot: snapshot,
                 state: state,
                 showMagnifier: settingsStore.config.showMagnifier,
-                smartWindowDetection: settingsStore.config.smartWindowDetection
+                smartWindowDetection: settingsStore.config.smartWindowDetection,
+                initialGlobalMouseLocation: mouseLocation
+            )
+            let container = FrozenDisplayContainerView(
+                frame: CGRect(origin: .zero, size: snapshot.displaySizePoints),
+                snapshot: snapshot,
+                canvas: canvas
             )
 
             let panel = CaptureOverlayPanel(
@@ -122,15 +227,17 @@ final class CaptureSessionCoordinator: NSObject {
                 backing: .buffered,
                 defer: false
             )
-            panel.setFrame(snapshot.screen.frame, display: true)
+            panel.animationBehavior = .none
             panel.isOpaque = true
-            panel.backgroundColor = .black
+            panel.backgroundColor = .clear
             panel.hasShadow = false
             panel.level = CaptureWindowLevel.overlay
-            panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+            panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
             panel.ignoresMouseEvents = false
             panel.acceptsMouseMovedEvents = true
-            panel.contentView = canvas
+            panel.contentView = container
+            panel.setFrame(snapshot.screen.frame, display: false)
+            panel.displayIfNeeded()
 
             canvas.onCanvasBecameActive = { [weak self, weak canvas, weak state] in
                 guard let self, let canvas, let state else { return }
@@ -163,6 +270,7 @@ final class CaptureSessionCoordinator: NSObject {
                 CaptureToastHUD.shared.show(message: "已复制颜色 \(hex)", icon: "eyedropper.halffull")
             }
 
+            // Show the frozen overlay FIRST so the entire screen is covered pixel-for-pixel before activating.
             panel.orderFrontRegardless()
             if NSMouseInRect(mouseLocation, snapshot.screen.frame, false) {
                 initialKeyPanel = panel
@@ -170,11 +278,15 @@ final class CaptureSessionCoordinator: NSObject {
             displayEntries.append((panel: panel, canvas: canvas, state: state))
         }
 
+        CATransaction.commit()
+
         let targetEntry = displayEntries.first(where: { $0.panel === initialKeyPanel }) ?? displayEntries.first
         if let targetEntry {
             activeCanvas = targetEntry.canvas
             activeState = targetEntry.state
             observeToolbarSizeChanges(for: targetEntry.state)
+            // Activate AFTER the frozen overlays are already covering all displays, hiding any focus shift behind the overlay.
+            NSApp.activate(ignoringOtherApps: true)
             targetEntry.panel.makeKeyAndOrderFront(nil)
             targetEntry.panel.makeFirstResponder(targetEntry.canvas)
         }
@@ -264,6 +376,7 @@ final class CaptureSessionCoordinator: NSObject {
                 backing: .buffered,
                 defer: false
             )
+            p.animationBehavior = .none
             p.isOpaque = false
             p.backgroundColor = .clear
             p.hasShadow = false
@@ -402,7 +515,7 @@ final class CaptureSessionCoordinator: NSObject {
                 canvas?.makeCompositedSelectionImage()
             },
             onOpenSettings: { [weak self] in
-                self?.endSession()
+                self?.endSession(restorePreviousApp: false)
                 self?.onRequestSettings()
             },
             onClose: { [weak self] in
@@ -474,7 +587,7 @@ final class CaptureSessionCoordinator: NSObject {
             return
         }
 
-        endSession()
+        endSession(restorePreviousApp: false)
 
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
