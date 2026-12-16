@@ -1,0 +1,16 @@
+# Swift Package Manager & Xcode
+.build/
+.swiftpm/
+*.xcodeproj/
+*.xcworkspace/
+*.xcuserstate
+DerivedData/
+
+# Build output bundle (release DMG is tracked under releases/)
+SnapLens.app/
+
+# macOS Finder & temp files
+.DS_Store
+._*
+*.swp
+*.tmp
