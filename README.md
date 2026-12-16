@@ -8,7 +8,20 @@
 
 ## 安装使用
 
-- **直接安装（推荐）**：下载本仓库 [releases/SnapLens-v0.1.0.dmg](releases/SnapLens-v0.1.0.dmg)（或在右侧 **Releases** 页面下载安装包），双击挂载后将 `SnapLens.app` 拖入 `Applications` 即可运行。
+### 方式一：一行命令自动安装（免 Gatekeeper 弹窗 · 推荐）
+
+打开「终端」粘贴并回车，脚本将自动查询最新 Release、强制校验 **SHA-256 哈希**与 **`codesign` 代码签名**、安装至 `/Applications` 并直接启动：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/16655355004/snaplens/main/install.sh | bash
+```
+
+> 安装完成后内置**后台自动检查下载 + 一键重启更新**功能（SHA-256 + Bundle ID + 代码签名/Team ID 全链路校验），新版本静默下载完成后点击菜单栏「重启并更新」即可零打断升级。
+
+### 方式二：手动下载安装包
+
+前往 [GitHub Releases](https://github.com/16655355004/snaplens/releases/latest)（或本仓库 [releases/SnapLens-v0.2.0.dmg](releases/SnapLens-v0.2.0.dmg)）下载 DMG / ZIP 安装包，将 `SnapLens.app` 拖入 `Applications` 即可运行。
+
 - 首次截图时，请按弹窗提示在 **系统设置 → 隐私与安全性 → 录屏与系统录音** 中勾选 **SnapLens**。
 
 ---
@@ -33,13 +46,17 @@
   - **双协议支持**：兼容 **Google Gemini 原生 API**（默认预置 `gemini-2.5-flash`）及所有 **OpenAI 兼容接口**（GPT-4o、通义千问 Qwen-VL、OpenRouter、本地 Ollama `llama3.2-vision` 等）。
   - **钥匙串安全存储**：API Key 仅加密保存在本机 macOS Keychain。
 
+- **应用内自动更新**：
+  - 基于 GitHub Releases API，自动在后台静默检查并下载新版 ZIP 更新包，严格校验 **64 位 SHA-256**、**Bundle ID**、**`codesign --verify --deep --strict`** 与证书 **Team ID**。
+  - 永不打断当前截图或钉图，就绪后通过菜单栏或「偏好设置 → 软件更新」一键原子替换并重启生效（失败自动回滚）。
+
 ## 本地编译与打包
 
 需要 **macOS 14.0+** 与 **Swift 6.0+**：
 
 ```bash
-chmod +x build_app.sh build_dmg.sh
+chmod +x build_app.sh build_dmg.sh install.sh
 ./build_app.sh    # 仅编译打包 SnapLens.app
-./build_dmg.sh    # 编译并生成 releases/SnapLens-v0.1.0.dmg 安装包
+./build_dmg.sh    # 编译并生成 releases/SnapLens-v0.2.0.{dmg,zip,zip.sha256}
 open SnapLens.app
 ```

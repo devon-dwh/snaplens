@@ -93,6 +93,28 @@ enum SecureFileWriter {
 }
 
 enum EndpointSecurity {
+    /// Allows only HTTPS URLs hosted on trusted GitHub release domains for this repository.
+    static func isTrustedGitHubReleaseURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased() else {
+            return false
+        }
+        let path = url.path
+        guard !path.contains("..") else { return false }
+
+        if host == "github.com" {
+            let lowerPath = path.lowercased()
+            return lowerPath == "/16655355004/snaplens/releases"
+                || lowerPath.hasPrefix("/16655355004/snaplens/releases/")
+        }
+
+        let exactAssetHosts: Set<String> = [
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com"
+        ]
+        return exactAssetHosts.contains(host)
+    }
+
     /// Allows HTTPS endpoints, plus HTTP only on loopback addresses for local Ollama/vLLM/LM Studio.
     static func isAllowedAIEndpointURL(_ url: URL) -> Bool {
         guard let scheme = url.scheme?.lowercased(),

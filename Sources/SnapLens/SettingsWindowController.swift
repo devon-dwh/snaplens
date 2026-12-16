@@ -7,16 +7,19 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let settingsStore: AppSettingsStore
     private let launchAtLogin: LaunchAtLoginManager
     private let hotKeyManager: HotKeyManager
+    private let updater: AppUpdaterService
     private var window: NSWindow?
 
     init(
         settingsStore: AppSettingsStore,
         launchAtLogin: LaunchAtLoginManager,
-        hotKeyManager: HotKeyManager
+        hotKeyManager: HotKeyManager,
+        updater: AppUpdaterService
     ) {
         self.settingsStore = settingsStore
         self.launchAtLogin = launchAtLogin
         self.hotKeyManager = hotKeyManager
+        self.updater = updater
     }
 
     func show() {
@@ -29,13 +32,14 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         let view = SettingsRootView(
             settingsStore: settingsStore,
             launchAtLogin: launchAtLogin,
-            hotKeyManager: hotKeyManager
+            hotKeyManager: hotKeyManager,
+            updater: updater
         )
         let hosting = NSHostingController(rootView: view)
         let win = NSWindow(contentViewController: hosting)
         win.title = "SnapLens 偏好设置"
         win.styleMask = [.titled, .closable, .miniaturizable]
-        win.setContentSize(NSSize(width: 600, height: 480))
+        win.setContentSize(NSSize(width: 600, height: 540))
         win.center()
         win.isReleasedWhenClosed = false
         win.delegate = self
@@ -62,6 +66,7 @@ private struct SettingsRootView: View {
     @ObservedObject var settingsStore: AppSettingsStore
     @ObservedObject var launchAtLogin: LaunchAtLoginManager
     @ObservedObject var hotKeyManager: HotKeyManager
+    @ObservedObject var updater: AppUpdaterService
 
     @State private var selectedTab: SettingsTab = .general
 
@@ -84,7 +89,8 @@ private struct SettingsRootView: View {
                     GeneralSettingsPane(
                         settingsStore: settingsStore,
                         launchAtLogin: launchAtLogin,
-                        hotKeyManager: hotKeyManager
+                        hotKeyManager: hotKeyManager,
+                        updater: updater
                     )
                 case .multimodalAI:
                     MultimodalAISettingsPane(settingsStore: settingsStore)
@@ -92,7 +98,7 @@ private struct SettingsRootView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(width: 600, height: 480)
+        .frame(width: 600, height: 540)
     }
 }
 
@@ -102,6 +108,7 @@ private struct GeneralSettingsPane: View {
     @ObservedObject var settingsStore: AppSettingsStore
     @ObservedObject var launchAtLogin: LaunchAtLoginManager
     @ObservedObject var hotKeyManager: HotKeyManager
+    @ObservedObject var updater: AppUpdaterService
 
     @State private var hasPermission: Bool = ScreenCaptureEngine.hasScreenRecordingPermission
 
@@ -192,11 +199,103 @@ private struct GeneralSettingsPane: View {
                     }
                 }
             }
+
+            Section("软件更新") {
+                Toggle("自动检查并在后台静默下载更新", isOn: $updater.autoCheckEnabled)
+
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("当前版本：v\(updater.currentVersion)")
+                            .font(.body)
+                        updateStatusCaption
+                    }
+                    Spacer()
+                    Button("发布页") {
+                        updater.openReleasesPage()
+                    }
+                    updateActionButton
+                }
+            }
         }
         .formStyle(.grouped)
         .onAppear {
             hasPermission = ScreenCaptureEngine.hasScreenRecordingPermission
             launchAtLogin.refreshStatus()
+        }
+    }
+
+    @ViewBuilder
+    private var updateStatusCaption: some View {
+        switch updater.status {
+        case .idle:
+            Text("自动校验 SHA-256 与代码签名，下载就绪后手动点击重启更新。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        case .checking:
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small).scaleEffect(0.75)
+                Text("正在查询 GitHub Releases 最新版本...")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        case .upToDate:
+            Text("当前已是最新版本。")
+                .font(.caption)
+                .foregroundStyle(.green)
+        case .available(let release):
+            Text("发现新版本 v\(release.version)，点击右侧按钮开始下载。")
+                .font(.caption)
+                .foregroundStyle(.blue)
+        case .downloading(let version, let progress):
+            VStack(alignment: .leading, spacing: 4) {
+                Text("正在下载 v\(version) (\(Int(round(progress * 100)))%)...")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                ProgressView(value: progress)
+                    .frame(width: 220)
+            }
+        case .verifying(let version):
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small).scaleEffect(0.75)
+                Text("正在校验 v\(version) 的 SHA-256 与签名...")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        case .readyToRestart(let release):
+            Text("新版本 v\(release.version) 已校验完成，点击重启即可生效。")
+                .font(.caption)
+                .foregroundStyle(.green)
+        case .installing(let version):
+            Text("正在替换应用并重启至 v\(version)...")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        case .failed(let message):
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.orange)
+        }
+    }
+
+    @ViewBuilder
+    private var updateActionButton: some View {
+        switch updater.status {
+        case .readyToRestart(let release):
+            Button("重启更新 v\(release.version)") {
+                updater.applyStagedUpdateAndRestart()
+            }
+            .buttonStyle(.borderedProminent)
+        case .available(let release):
+            Button("下载 v\(release.version)") {
+                updater.downloadAndStage(release, silent: false)
+            }
+            .buttonStyle(.borderedProminent)
+        case .checking, .downloading, .verifying, .installing:
+            Button("处理中...") {}
+                .disabled(true)
+        default:
+            Button("检查更新") {
+                updater.checkForUpdates(userInitiated: true)
+            }
         }
     }
 

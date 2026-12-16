@@ -8,16 +8,23 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     private let statusItem: NSStatusItem
     private let settingsStore: AppSettingsStore
     private let launchAtLogin: LaunchAtLoginManager
+    private let updater: AppUpdaterService
 
     var onStartCapture: (() -> Void)?
     var onOpenSettings: (() -> Void)?
     var onQuit: (() -> Void)?
 
     private var menu = NSMenu()
+    private var cancellables: Set<AnyCancellable> = []
 
-    init(settingsStore: AppSettingsStore, launchAtLogin: LaunchAtLoginManager) {
+    init(
+        settingsStore: AppSettingsStore,
+        launchAtLogin: LaunchAtLoginManager,
+        updater: AppUpdaterService
+    ) {
         self.settingsStore = settingsStore
         self.launchAtLogin = launchAtLogin
+        self.updater = updater
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         super.init()
 
@@ -28,8 +35,36 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
             button.toolTip = "SnapLens 截图工具"
         }
 
+        updater.$status
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] status in
+                self?.refreshStatusButtonBadge(for: status)
+            }
+            .store(in: &cancellables)
+
         menu.delegate = self
         statusItem.menu = menu
+    }
+
+    private func refreshStatusButtonBadge(for status: AppUpdateStatus) {
+        guard let button = statusItem.button else { return }
+        switch status {
+        case .readyToRestart(let release):
+            let img = NSImage(systemSymbolName: "arrow.down.circle.fill", accessibilityDescription: "SnapLens 更新就绪")
+            img?.isTemplate = true
+            button.image = img
+            button.toolTip = "SnapLens v\(release.version) 已下载就绪，点击重启更新"
+        case .available(let release):
+            let img = NSImage(systemSymbolName: "viewfinder", accessibilityDescription: "SnapLens")
+            img?.isTemplate = true
+            button.image = img
+            button.toolTip = "SnapLens 发现新版本 v\(release.version)"
+        default:
+            let img = NSImage(systemSymbolName: "viewfinder", accessibilityDescription: "SnapLens")
+            img?.isTemplate = true
+            button.image = img
+            button.toolTip = "SnapLens 截图工具 (v\(updater.currentVersion))"
+        }
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -106,6 +141,8 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         settingsItem.target = self
         menu.addItem(settingsItem)
 
+        menu.addItem(makeUpdateMenuItem())
+
         menu.addItem(.separator())
 
         let quitItem = NSMenuItem(
@@ -135,6 +172,78 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
 
     @objc private func handleToggleLaunchAtLogin() {
         launchAtLogin.toggle()
+    }
+
+    private func makeUpdateMenuItem() -> NSMenuItem {
+        let item: NSMenuItem
+        switch updater.status {
+        case .readyToRestart(let release):
+            item = NSMenuItem(
+                title: "重启并更新到 v\(release.version)",
+                action: #selector(handleApplyStagedUpdate),
+                keyEquivalent: ""
+            )
+            item.image = NSImage(systemSymbolName: "arrow.triangle.2.circlepath.circle.fill", accessibilityDescription: nil)
+        case .available(let release):
+            item = NSMenuItem(
+                title: "下载新版本 v\(release.version)...",
+                action: #selector(handleDownloadAvailableUpdate),
+                keyEquivalent: ""
+            )
+            item.image = NSImage(systemSymbolName: "arrow.down.circle", accessibilityDescription: nil)
+        case .checking:
+            item = NSMenuItem(title: "正在检查更新...", action: nil, keyEquivalent: "")
+            item.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)
+        case .downloading(let version, let progress):
+            let pct = Int(round(progress * 100))
+            item = NSMenuItem(title: "正在后台下载 v\(version) (\(pct)%)...", action: nil, keyEquivalent: "")
+            item.image = NSImage(systemSymbolName: "arrow.down.circle", accessibilityDescription: nil)
+        case .verifying(let version):
+            item = NSMenuItem(title: "正在安全校验 v\(version)...", action: nil, keyEquivalent: "")
+            item.image = NSImage(systemSymbolName: "checkmark.shield", accessibilityDescription: nil)
+        case .installing(let version):
+            item = NSMenuItem(title: "正在重启安装 v\(version)...", action: nil, keyEquivalent: "")
+            item.image = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: nil)
+        case .upToDate:
+            item = NSMenuItem(
+                title: "已是最新版本 (v\(updater.currentVersion))",
+                action: #selector(handleCheckForUpdates),
+                keyEquivalent: ""
+            )
+            item.image = NSImage(systemSymbolName: "checkmark.circle", accessibilityDescription: nil)
+        case .failed:
+            item = NSMenuItem(
+                title: "检查更新失败（点击重试）",
+                action: #selector(handleCheckForUpdates),
+                keyEquivalent: ""
+            )
+            item.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: nil)
+        case .idle:
+            item = NSMenuItem(
+                title: "检查更新 (v\(updater.currentVersion))...",
+                action: #selector(handleCheckForUpdates),
+                keyEquivalent: ""
+            )
+            item.image = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: nil)
+        }
+        item.target = self
+        return item
+    }
+
+    @objc private func handleCheckForUpdates() {
+        updater.checkForUpdates(userInitiated: true)
+    }
+
+    @objc private func handleDownloadAvailableUpdate() {
+        if let release = updater.availableRelease {
+            updater.downloadAndStage(release, silent: false)
+        } else {
+            updater.checkForUpdates(userInitiated: true)
+        }
+    }
+
+    @objc private func handleApplyStagedUpdate() {
+        updater.applyStagedUpdateAndRestart()
     }
 
     @objc private func handleOpenSettings() {

@@ -6,8 +6,10 @@
 *.xcuserstate
 DerivedData/
 
-# Build output bundle (release DMG is tracked under releases/)
+# Build output bundle (DMG is tracked under releases/; ZIP & SHA-256 are published to GitHub Releases)
 SnapLens.app/
+releases/*.zip
+releases/*.sha256
 
 # macOS Finder & temp files
 .DS_Store
