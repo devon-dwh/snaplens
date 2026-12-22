@@ -32,7 +32,8 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
             let image = NSImage(systemSymbolName: "viewfinder", accessibilityDescription: "SnapLens")
             image?.isTemplate = true
             button.image = image
-            button.toolTip = "SnapLens 截图工具"
+            // Avoid macOS menu bar tooltip residue bug
+            button.toolTip = nil
         }
 
         updater.$status
@@ -49,21 +50,21 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     private func refreshStatusButtonBadge(for status: AppUpdateStatus) {
         guard let button = statusItem.button else { return }
         switch status {
-        case .readyToRestart(let release):
+        case .readyToRestart:
             let img = NSImage(systemSymbolName: "arrow.down.circle.fill", accessibilityDescription: "SnapLens 更新就绪")
             img?.isTemplate = true
             button.image = img
-            button.toolTip = "SnapLens v\(release.version) 已下载就绪，点击重启更新"
-        case .available(let release):
+            button.toolTip = nil
+        case .available:
             let img = NSImage(systemSymbolName: "viewfinder", accessibilityDescription: "SnapLens")
             img?.isTemplate = true
             button.image = img
-            button.toolTip = "SnapLens 发现新版本 v\(release.version)"
+            button.toolTip = nil
         default:
             let img = NSImage(systemSymbolName: "viewfinder", accessibilityDescription: "SnapLens")
             img?.isTemplate = true
             button.image = img
-            button.toolTip = "SnapLens 截图工具 (v\(updater.currentVersion))"
+            button.toolTip = nil
         }
     }
 

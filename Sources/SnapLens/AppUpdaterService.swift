@@ -82,7 +82,7 @@ final class AppUpdaterService: ObservableObject {
     private var stagedUpdate: StagedUpdateInfo?
 
     var currentVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.2.0"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.2.1"
     }
 
     var expectedBundleID: String {
